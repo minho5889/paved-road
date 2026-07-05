@@ -1,0 +1,53 @@
+# Check suite — every push and PR. Zero cloud access by construction.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # PR titles become squash-merge commits — lint them against the grammar.
+  pr-title:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    env:
+      TITLE: ${{ github.event.pull_request.title }}
+    steps:
+      - name: Validate conventional-commit title
+        run: |
+          echo "PR title: $TITLE"
+          echo "$TITLE" | grep -qE '^(feat|fix|infra|docs|test|refactor|chore)(\([a-z0-9._/-]+\))?!?: .{1,72}$' \
+            || { echo "::error::PR title must match 'type(scope): subject' (ENGINEERING-STANDARD.md §2)"; exit 1; }
+
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: pip install --quiet ruff pytest
+      - run: python3 tools/check_repo.py
+      - name: Per-service lint + unit tests (both types)
+        run: |
+          make lint RUFF=ruff
+          make test
+
+  terraform:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: terraform
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - run: terraform fmt -check -recursive
+      - run: terraform init -backend=false -input=false
+      - run: terraform validate

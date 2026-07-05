@@ -1,0 +1,93 @@
+# CD: manifest-driven, main-only, OIDC. Changed files map to affected
+# services (platform/changed.py); each deploys in a matrix, in seconds.
+# Lambda names are computed (<project>-<service>); site targets resolve via
+# the SSM bridge (deterministic parameter names) — no state lookups anywhere.
+name: deploy
+
+on:
+  push:
+    branches: [main]
+    paths: ["services/**"]
+  workflow_dispatch:
+    inputs:
+      service:
+        description: service name, or "all"
+        default: all
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy
+
+jobs:
+  matrix:
+    # Skips gracefully until the repo variables are bootstrapped.
+    if: vars.GHA_DEPLOY_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    outputs:
+      services: ${{ steps.map.outputs.services }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: map
+        run: |
+          RANGE="${{ github.event_name == 'workflow_dispatch' && inputs.service || 'HEAD^..HEAD' }}"
+          echo "services=$(python3 platform/changed.py "$RANGE")" >> "$GITHUB_OUTPUT"
+          echo "affected: $(python3 platform/changed.py "$RANGE")"
+
+  deploy:
+    needs: matrix
+    if: needs.matrix.outputs.services != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        service: ${{ fromJSON(needs.matrix.outputs.services) }}
+    env:
+      NAME: ${{ matrix.service.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        if: matrix.service.type == 'site'
+        with:
+          node-version: 22
+      - name: Read project name
+        id: proj
+        run: echo "project=$(python3 -c "import json;print(json.load(open('platform/manifest.json'))['project'])")" >> "$GITHUB_OUTPUT"
+
+      - name: Test (the guard)
+        run: |
+          if [ "${{ matrix.service.type }}" = "site" ]; then
+            npm ci --prefix "services/$NAME" --no-fund --no-audit
+            npm test --prefix "services/$NAME" --silent
+          else
+            pip install --quiet pytest && pytest -q "services/$NAME/tests"
+          fi
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.GHA_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Ship lambda
+        if: matrix.service.type == 'lambda'
+        run: |
+          cd "services/$NAME/src" && zip -qr /tmp/code.zip .
+          aws lambda update-function-code \
+            --function-name "${{ steps.proj.outputs.project }}-$NAME" \
+            --zip-file fileb:///tmp/code.zip --publish
+
+      - name: Ship site
+        if: matrix.service.type == 'site'
+        run: |
+          npm run build --prefix "services/$NAME"
+          PROJECT="${{ steps.proj.outputs.project }}"
+          BUCKET=$(aws ssm get-parameter --name "/$PROJECT/$NAME/site-bucket" --query Parameter.Value --output text)
+          DIST=$(aws ssm get-parameter --name "/$PROJECT/$NAME/distribution-id" --query Parameter.Value --output text)
+          aws s3 sync "services/$NAME/dist/" "s3://$BUCKET" --delete
+          aws cloudfront create-invalidation --distribution-id "$DIST" --paths "/*"

@@ -1,0 +1,26 @@
+[project]
+name = "paved-road"
+version = "1.0.0"
+description = "Agent-first AWS delivery framework: deterministic pipeline, decisions by agents"
+requires-python = ">=3.11"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+# E/W pycodestyle, F pyflakes, I isort, UP pyupgrade, B bugbear, SIM simplify,
+# D pydocstyle (Google convention)
+select = ["E", "W", "F", "I", "UP", "B", "SIM", "D"]
+ignore = [
+  "E501", # line length is the formatter's job
+  "D105",
+  "D107",
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.per-file-ignores]
+# Test names are the documentation.
+"services/*/tests/*" = ["D1"]

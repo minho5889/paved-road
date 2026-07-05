@@ -1,0 +1,49 @@
+# Visibility, never mutation: plan posted to the job summary on infra pushes;
+# a human applies locally. -refresh=false keeps the IAM surface to state-read.
+name: terraform-plan
+
+on:
+  push:
+    branches: [main]
+    paths: ["terraform/**", "platform/manifest.json"]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: terraform-plan
+
+jobs:
+  plan:
+    if: vars.GHA_DEPLOY_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: terraform
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.GHA_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+      - name: Init against remote state
+        run: |
+          terraform init -input=false \
+            -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
+            -backend-config="key=$(python3 -c "import json;print(json.load(open('../platform/manifest.json'))['project'])")/terraform.tfstate" \
+            -backend-config="region=${{ vars.AWS_REGION }}" \
+            -backend-config="use_lockfile=true"
+      - name: Plan (config vs state — apply locally)
+        run: |
+          terraform plan -refresh=false -lock=false -input=false -no-color 2>&1 | tee plan.txt
+          {
+            echo '## terraform plan (apply is human + local)'
+            echo '```'
+            tail -60 plan.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

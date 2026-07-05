@@ -1,0 +1,15 @@
+:root {
+  color-scheme: light dark;
+  font-family: ui-sans-serif, system-ui, sans-serif;
+}
+main {
+  max-width: 640px;
+  margin: 4rem auto;
+  padding: 0 1rem;
+}
+.ok {
+  color: #1e854f;
+}
+.off {
+  color: #8a6d00;
+}
